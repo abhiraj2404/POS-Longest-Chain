@@ -2,6 +2,7 @@ export interface Block {
   id: string;
   parentId: string | null;
   round: number;
+  height: number;
   proposer: string;
   isFinalized: boolean;
 }

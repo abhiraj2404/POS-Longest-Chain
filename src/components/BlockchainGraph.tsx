@@ -1,9 +1,9 @@
 import { useMemo, useEffect } from "react";
 import ReactFlow, { type Node, type Edge, useNodesState, useEdgesState, Background, Controls, MiniMap } from "reactflow";
-import dagre from "@dagrejs/dagre";
-import { Graph } from "@dagrejs/graphlib";
+import dagre from "dagre";
 import "reactflow/dist/style.css";
 import type { Block } from "../types";
+import BlockNode from "./BlockNode";
 
 interface BlockchainGraphProps {
   blocks: Block[];
@@ -14,15 +14,19 @@ const nodeWidth = 150;
 const nodeHeight = 80;
 
 /**
- * Finds the longest chain by tracing from the highest round block back to genesis
+ * Finds the longest chain by tracing from the block with the highest height back to genesis
+ * Uses round as a tie-breaker if multiple blocks have the same height
+ * Returns the chain IDs and the maximum height (tip height)
  */
-function findLongestChain(blocks: Block[]): Set<string> {
-  if (blocks.length === 0) return new Set();
+function findLongestChain(blocks: Block[]): { chainIds: Set<string>; maxHeight: number } {
+  if (blocks.length === 0) return { chainIds: new Set(), maxHeight: 0 };
 
-  // Find the block with the highest round
+  // Find the block with the highest height, using round as tie-breaker
   let tip = blocks[0];
   for (const block of blocks) {
-    if (block.round > tip.round) {
+    if (block.height > tip.height) {
+      tip = block;
+    } else if (block.height === tip.height && block.round > tip.round) {
       tip = block;
     }
   }
@@ -38,15 +42,18 @@ function findLongestChain(blocks: Block[]): Set<string> {
     current = blockMap.get(current.parentId);
   }
 
-  return longestChainIds;
+  return { chainIds: longestChainIds, maxHeight: tip.height };
 }
 
 /**
  * Determines the color of a node based on its state
+ * Uses chain height (depth) instead of round number for finality visualization
  */
-function getNodeColor(block: Block, longestChainIds: Set<string>, currentRound: number): string {
-  // Gold if finalized (round < currentRound - 6)
-  if (block.round < currentRound - 6) {
+function getNodeColor(block: Block, longestChainIds: Set<string>, maxHeight: number): string {
+  // Gold if finalized (more than 6 blocks deep from tip) AND part of longest chain
+  // Orphaned blocks should never look finalized
+  // This ensures the last 6 blocks are always Green
+  if (maxHeight - block.height > 6 && longestChainIds.has(block.id)) {
     return "#FFD700"; // Gold
   }
 
@@ -62,37 +69,29 @@ function getNodeColor(block: Block, longestChainIds: Set<string>, currentRound: 
 /**
  * Converts blocks to React Flow nodes and edges, then applies dagre layout
  */
-function getLayoutedElements(blocks: Block[], currentRound: number) {
+function getLayoutedElements(blocks: Block[]) {
   if (blocks.length === 0) {
     return { nodes: [], edges: [] };
   }
 
-  const longestChainIds = findLongestChain(blocks);
+  const { chainIds: longestChainIds, maxHeight } = findLongestChain(blocks);
 
-  // Create React Flow nodes (positions will be set by dagre layout)
-  const nodes: Node[] = blocks.map((block) => ({
-    id: block.id,
-    data: {
-      label: `Block ${block.id}\nRound ${block.round}`
-    },
-    position: { x: 0, y: 0 }, // Temporary position, will be updated by dagre
-    style: {
-      background: getNodeColor(block, longestChainIds, currentRound),
-      color: "#fff",
-      border: "2px solid #222",
-      borderRadius: "8px",
-      fontWeight: "bold",
-      fontSize: "12px",
-      textAlign: "center",
-      whiteSpace: "pre-line",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      minWidth: nodeWidth,
-      minHeight: nodeHeight
-    },
-    draggable: false
-  }));
+  // Create React Flow nodes
+  const nodes: Node[] = blocks.map((block) => {
+    const color = getNodeColor(block, longestChainIds, maxHeight);
+    return {
+      id: block.id,
+      type: "blockNode",
+      data: {
+        id: block.id,
+        round: block.round,
+        proposer: block.proposer,
+        color: color
+      },
+      position: { x: 0, y: 0 }, // Temporary position, will be updated by dagre
+      draggable: false
+    };
+  });
 
   // Create React Flow edges
   const edges: Edge[] = blocks
@@ -106,8 +105,8 @@ function getLayoutedElements(blocks: Block[], currentRound: number) {
       style: { stroke: "#64748b", strokeWidth: 2 }
     }));
 
-  // Create dagre graph using Graph directly from graphlib
-  const dagreGraph = new Graph();
+  // Create dagre graph
+  const dagreGraph = new dagre.graphlib.Graph();
   dagreGraph.setDefaultEdgeLabel(() => ({}));
   dagreGraph.setGraph({ rankdir: "LR", nodesep: 50, ranksep: 100 });
 
@@ -121,7 +120,7 @@ function getLayoutedElements(blocks: Block[], currentRound: number) {
     dagreGraph.setEdge(edge.source, edge.target);
   });
 
-  // Apply layout using dagre
+  // Apply layout
   dagre.layout(dagreGraph);
 
   // Update node positions based on dagre layout
@@ -139,35 +138,34 @@ function getLayoutedElements(blocks: Block[], currentRound: number) {
   return { nodes: layoutedNodes, edges };
 }
 
-export default function BlockchainGraph({ blocks, currentRound }: BlockchainGraphProps) {
-  // Calculate current round from blocks if not provided
-  const calculatedCurrentRound = useMemo(() => {
-    if (currentRound !== undefined) return currentRound;
-    if (blocks.length === 0) return 0;
-    return Math.max(...blocks.map((b) => b.round));
-  }, [blocks, currentRound]);
-
+export default function BlockchainGraph({ blocks, currentRound: _currentRound }: BlockchainGraphProps) {
   // Compute layouted nodes and edges
-  const { nodes: initialNodes, edges: initialEdges } = useMemo(
-    () => getLayoutedElements(blocks, calculatedCurrentRound),
-    [blocks, calculatedCurrentRound]
-  );
+  const { nodes: initialNodes, edges: initialEdges } = useMemo(() => getLayoutedElements(blocks), [blocks]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
 
   // Update nodes and edges when blocks change
   useEffect(() => {
-    const { nodes: newNodes, edges: newEdges } = getLayoutedElements(blocks, calculatedCurrentRound);
+    const { nodes: newNodes, edges: newEdges } = getLayoutedElements(blocks);
     setNodes(newNodes);
     setEdges(newEdges);
-  }, [blocks, calculatedCurrentRound, setNodes, setEdges]);
+  }, [blocks, setNodes, setEdges]);
+
+  // Define node types
+  const nodeTypes = useMemo(
+    () => ({
+      blockNode: BlockNode
+    }),
+    []
+  );
 
   return (
     <div className="w-full h-full" style={{ width: "100%", height: "100%" }}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
+        nodeTypes={nodeTypes}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         nodesDraggable={false}

@@ -1,18 +1,11 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { ConsensusEngine } from "./engine/ConsensusEngine";
 import NetworkView from "./components/NetworkView";
 import BlockchainGraph from "./components/BlockchainGraph";
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import type { Block, Node } from "./types";
-
-// Initial nodes for the simulation
-const initialNodes: Node[] = [
-  { id: "node1", stake: 30, color: "#3b82f6", chain: [] },
-  { id: "node2", stake: 25, color: "#ef4444", chain: [] },
-  { id: "node3", stake: 20, color: "#10b981", chain: [] },
-  { id: "node4", stake: 15, color: "#f59e0b", chain: [] },
-  { id: "node5", stake: 10, color: "#8b5cf6", chain: [] }
-];
+import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
+import { Play, Pause } from "lucide-react";
+import { initialNodes, AUTO_PLAY_INTERVAL_MS } from "./config";
 
 interface LivenessDataPoint {
   round: number;
@@ -20,16 +13,17 @@ interface LivenessDataPoint {
 }
 
 function App() {
-  // Initialize the consensus engine (persists across renders)
+  // Initialize the engine once (useMemo to prevent recreation)
   const engine = useMemo(() => new ConsensusEngine(initialNodes), []);
 
-  // State management
+  // State variables
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [nodes, setNodes] = useState<Node[]>(initialNodes);
   const [currentRound, setCurrentRound] = useState<number>(0);
   const [currentLeaderId, setCurrentLeaderId] = useState<string | null>(null);
-  const [livenessData, setLivenessData] = useState<LivenessDataPoint[]>([]);
-  const [isAutoPlay, setIsAutoPlay] = useState<boolean>(false);
+  const [livenessData, setLivenessData] = useState<LivenessDataPoint[]>([{ round: 0, height: 1 }]);
+  const [isAutoPlaying, setIsAutoPlaying] = useState<boolean>(false);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   // Auto-play interval ref
   const autoPlayIntervalRef = useRef<number | null>(null);
@@ -40,31 +34,32 @@ function App() {
     setBlocks(state.globalBlocks);
     setNodes(state.nodes);
     setCurrentRound(state.currentRound);
+  }, []);
 
-    // Initialize liveness data with genesis block
-    setLivenessData([
-      { round: 0, height: 1 } // Genesis block
-    ]);
-  }, [engine]);
-
-  // Handle advancing a round
-  const handleAdvanceRound = useCallback(() => {
+  // Advance round function
+  const handleAdvanceRound = () => {
     const { leaderId } = engine.advanceRound();
     const state = engine.getState();
 
-    // Update all state
+    // Update all state variables
     setBlocks(state.globalBlocks);
     setNodes(state.nodes);
     setCurrentRound(state.currentRound);
     setCurrentLeaderId(leaderId);
-  }, [engine]);
+
+    // Update liveness data (height = longest chain length)
+    const longestChainTip = engine.getLongestChainTip(state.globalBlocks);
+    const height = longestChainTip ? longestChainTip.round + 1 : 1;
+
+    setLivenessData((prev) => [...prev, { round: state.currentRound, height }]);
+  };
 
   // Auto-play functionality
   useEffect(() => {
-    if (isAutoPlay) {
+    if (isAutoPlaying) {
       autoPlayIntervalRef.current = window.setInterval(() => {
         handleAdvanceRound();
-      }, 2000); // Advance every 2 seconds
+      }, AUTO_PLAY_INTERVAL_MS);
     } else {
       if (autoPlayIntervalRef.current !== null) {
         clearInterval(autoPlayIntervalRef.current);
@@ -72,125 +67,194 @@ function App() {
       }
     }
 
+    // Cleanup on unmount or when auto-play stops
     return () => {
       if (autoPlayIntervalRef.current !== null) {
         clearInterval(autoPlayIntervalRef.current);
       }
     };
-  }, [isAutoPlay, handleAdvanceRound]);
+  }, [isAutoPlaying]);
 
-  // Calculate longest chain height for liveness data
-  const calculateChainHeight = (blocks: Block[]): number => {
+  // Helper to get longest chain height
+  const getLongestChainHeight = (): number => {
     if (blocks.length === 0) return 0;
-    if (blocks.length === 1) return 1;
-
-    const tip = blocks.reduce((max, blk) => (blk.round > max.round ? blk : max), blocks[0]);
-    let height = 1;
-    let current: Block | undefined = tip;
-    const blockMap = new Map(blocks.map((b) => [b.id, b]));
-
-    while (current && current.parentId !== null) {
-      height++;
-      current = blockMap.get(current.parentId);
-    }
-
-    return height;
+    const maxRound = Math.max(...blocks.map((b) => b.round));
+    return maxRound + 1;
   };
 
-  // Update liveness data when blocks change
-  useEffect(() => {
-    if (blocks.length > 0) {
-      const height = calculateChainHeight(blocks);
-      setLivenessData((prev) => {
-        const lastEntry = prev[prev.length - 1];
-        // If this is a new round, add new data point
-        if (!lastEntry || currentRound > lastEntry.round) {
-          return [...prev, { round: currentRound, height }];
-        }
-        // If same round, update the last entry
-        if (lastEntry.round === currentRound) {
-          return [...prev.slice(0, -1), { round: currentRound, height }];
-        }
-        return prev;
-      });
+  // Prune dead branches handler
+  const handlePruneDeadBranches = () => {
+    engine.pruneDeadBranches();
+    const state = engine.getState();
+    setBlocks(state.globalBlocks);
+    setNodes(state.nodes);
+  };
+
+  // Node click handler for perspective view
+  const handleNodeClick = (nodeId: string) => {
+    if (selectedNodeId === nodeId) {
+      // Toggle off / return to Global View
+      setSelectedNodeId(null);
+    } else {
+      // Set to selected node
+      setSelectedNodeId(nodeId);
     }
-  }, [blocks, currentRound]);
+  };
+
+  // Determine which blocks to display
+  const blocksToDisplay = useMemo(() => {
+    if (selectedNodeId === null) {
+      return blocks;
+    }
+    // Find the selected node and use its chain
+    const selectedNode = nodes.find((node) => node.id === selectedNodeId);
+    return selectedNode ? selectedNode.chain : blocks;
+  }, [selectedNodeId, nodes, blocks]);
+
+  // Global height of the best chain
+  const globalHeight = useMemo(() => {
+    if (blocks.length === 0) {
+      return 0;
+    }
+    const tip = engine.getLongestChainTip(blocks);
+    return tip ? tip.height : 0;
+  }, [blocks, engine]);
+
+  const handleSyncNode = (nodeId: string) => {
+    engine.syncNode(nodeId);
+    const state = engine.getState();
+    setNodes(state.nodes);
+    setBlocks(state.globalBlocks);
+  };
 
   return (
     <div className="w-screen h-screen bg-slate-950 text-white flex overflow-hidden">
-      {/* Left Sidebar - 20% width */}
-      <div className="w-[20%] border-r border-slate-800 flex flex-col p-6 gap-6 overflow-y-auto">
+      {/* Left Sidebar (20% width) */}
+      <div className="w-[20%] flex flex-col p-6 border-r border-slate-800">
         {/* Title */}
-        <h1 className="text-3xl font-bold text-white mb-4">PoS Consensus</h1>
+        <h1 className="text-3xl font-bold mb-8 text-blue-400">PoS Consensus</h1>
 
         {/* Advance Round Button */}
         <button
           onClick={handleAdvanceRound}
-          disabled={isAutoPlay}
-          className={`px-6 py-4 text-lg font-semibold rounded-lg transition-all ${
-            isAutoPlay ? "bg-slate-700 text-slate-400 cursor-not-allowed" : "bg-blue-600 hover:bg-blue-700 active:scale-95 text-white"
-          }`}
+          disabled={isAutoPlaying}
+          className="w-full py-4 px-6 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-800 disabled:cursor-not-allowed text-white font-bold text-lg rounded-lg mb-4 transition-colors"
         >
           Advance Round
         </button>
 
         {/* Auto-Play Toggle */}
         <button
-          onClick={() => setIsAutoPlay(!isAutoPlay)}
-          className={`px-6 py-4 text-lg font-semibold rounded-lg transition-all ${
-            isAutoPlay ? "bg-green-600 hover:bg-green-700 active:scale-95 text-white" : "bg-slate-700 hover:bg-slate-600 text-white"
+          onClick={() => setIsAutoPlaying(!isAutoPlaying)}
+          className={`w-full py-4 px-6 flex items-center justify-center gap-2 font-bold text-lg rounded-lg mb-4 transition-colors ${
+            isAutoPlaying ? "bg-red-600 hover:bg-red-700 text-white" : "bg-green-600 hover:bg-green-700 text-white"
           }`}
         >
-          {isAutoPlay ? "Stop Auto-Play" : "Start Auto-Play"}
+          {isAutoPlaying ? (
+            <>
+              <Pause size={20} />
+              Pause
+            </>
+          ) : (
+            <>
+              <Play size={20} />
+              Auto-Play
+            </>
+          )}
         </button>
 
-        {/* Round Info */}
-        <div className="mt-4 p-4 bg-slate-900 rounded-lg">
-          <p className="text-slate-400 text-sm">Current Round</p>
-          <p className="text-2xl font-bold">{currentRound}</p>
+        {/* Prune Dead Forks Button */}
+        <button
+          onClick={handlePruneDeadBranches}
+          disabled={isAutoPlaying}
+          className="w-full py-4 px-6 bg-orange-600 hover:bg-orange-700 disabled:bg-orange-800 disabled:cursor-not-allowed text-white font-bold text-lg rounded-lg mb-6 transition-colors"
+        >
+          Prune Dead Forks
+        </button>
+
+        {/* Stats */}
+        <div className="mb-6 space-y-2">
+          <div className="text-sm text-gray-400">Current Round</div>
+          <div className="text-2xl font-bold">{currentRound}</div>
+          <div className="text-sm text-gray-400 mt-4">Chain Height</div>
+          <div className="text-2xl font-bold">{getLongestChainHeight()}</div>
+          <div className="text-sm text-gray-400 mt-4">Total Blocks</div>
+          <div className="text-2xl font-bold">{blocks.length}</div>
         </div>
 
         {/* Liveness Chart */}
-        <div className="mt-auto mb-4">
-          <h3 className="text-lg font-semibold mb-4">Chain Height Over Time</h3>
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={livenessData}>
-                <XAxis dataKey="round" stroke="#64748b" tick={{ fill: "#94a3b8" }} />
-                <YAxis dataKey="height" stroke="#64748b" tick={{ fill: "#94a3b8" }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#1e293b",
-                    border: "1px solid #334155",
-                    borderRadius: "8px",
-                    color: "#fff"
-                  }}
-                  labelStyle={{ color: "#94a3b8" }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="height"
-                  stroke="#3b82f6"
-                  strokeWidth={2}
-                  dot={{ fill: "#3b82f6", r: 4 }}
-                  activeDot={{ r: 6 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+        <div className="flex-1 min-h-0">
+          <h2 className="text-lg font-semibold mb-4 text-gray-300">Chain Height Over Time</h2>
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={livenessData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+              <XAxis dataKey="round" stroke="#94a3b8" style={{ fontSize: "12px" }} />
+              <YAxis
+                stroke="#94a3b8"
+                style={{ fontSize: "12px" }}
+                label={{
+                  value: "Height",
+                  angle: -90,
+                  position: "insideLeft",
+                  style: { fill: "#94a3b8" }
+                }}
+              />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: "#1e293b",
+                  border: "1px solid #334155",
+                  borderRadius: "8px",
+                  color: "#fff"
+                }}
+              />
+              <Line
+                type="monotone"
+                dataKey="height"
+                stroke="#3b82f6"
+                strokeWidth={2}
+                dot={{ fill: "#3b82f6", r: 3 }}
+                activeDot={{ r: 5 }}
+              />
+            </LineChart>
+          </ResponsiveContainer>
         </div>
       </div>
 
-      {/* Main Content - 80% width */}
+      {/* Main Content (80% width) */}
       <div className="flex-1 flex flex-col overflow-hidden">
-        {/* Top Half - Network View (40% height) */}
-        <div className="h-[40%] border-b border-slate-800 p-6">
-          <NetworkView nodes={nodes} currentLeaderId={currentLeaderId} />
+        {/* Top Half (40% height): Network View */}
+        <div className="h-[40%] border-b border-slate-800 overflow-auto">
+          <NetworkView
+            nodes={nodes}
+            currentLeaderId={currentLeaderId}
+            selectedNodeId={selectedNodeId}
+            globalHeight={globalHeight}
+            onNodeClick={handleNodeClick}
+            onSyncNode={handleSyncNode}
+          />
         </div>
 
-        {/* Bottom Half - Blockchain Graph (60% height) */}
-        <div className="flex-1 p-6">
-          <BlockchainGraph blocks={blocks} currentRound={currentRound} />
+        {/* Bottom Half (60% height): Blockchain Graph */}
+        <div className="flex-1 overflow-hidden flex flex-col">
+          {/* View Header */}
+          <div className="px-6 py-3 border-b border-slate-800 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <h3 className="text-lg font-semibold text-gray-300">
+                {selectedNodeId === null ? "Current View: Global Network (God Mode)" : `Current View: Node ${selectedNodeId}'s Perspective`}
+              </h3>
+              {selectedNodeId !== null && (
+                <button
+                  onClick={() => setSelectedNodeId(null)}
+                  className="px-3 py-1 text-sm bg-slate-700 hover:bg-slate-600 text-white rounded-md transition-colors"
+                >
+                  Reset View
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="flex-1 overflow-hidden">
+            <BlockchainGraph blocks={blocksToDisplay} currentRound={currentRound} />
+          </div>
         </div>
       </div>
     </div>
