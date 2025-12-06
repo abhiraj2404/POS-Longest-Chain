@@ -1,10 +1,20 @@
-import { NETWORK_LATENCY_CHANCE, FINALITY_HEIGHT, SYNC_INTERVAL_ROUND } from "../config";
 import type { Block, Node, SimulationState } from "../types";
 
 export class ConsensusEngine {
   private state: SimulationState;
+  private networkLatencyChance: number;
+  private finalityHeight: number;
+  private syncIntervalRound: number;
 
-  constructor(initialNodes: Node[]) {
+  constructor(
+    initialNodes: Node[],
+    networkLatencyChance: number = 0.5,
+    finalityHeight: number = 6,
+    syncIntervalRound: number = 5
+  ) {
+    this.networkLatencyChance = networkLatencyChance;
+    this.finalityHeight = finalityHeight;
+    this.syncIntervalRound = syncIntervalRound;
     // Create Genesis block
     const genesisBlock: Block = {
       id: "genesis",
@@ -191,9 +201,8 @@ export class ConsensusEngine {
         };
       }
 
-      // Other nodes have 80% chance to receive the block (simulating network latency)
-      // Math.random() > 0.2 means 80% success rate (80% of values are > 0.2)
-      if (Math.random() > NETWORK_LATENCY_CHANCE) {
+      // Other nodes have chance to receive the block (simulating network latency)
+      if (Math.random() > this.networkLatencyChance) {
         // Node received the block - only add if parent exists in their local chain
         const hasParent = node.chain.some((block) => block.id === newBlock.parentId);
 
@@ -212,8 +221,8 @@ export class ConsensusEngine {
     // Automatically prune dead branches after processing the round
     this.pruneDeadBranches();
 
-    // Automatic background syncing (every 2nd round)
-    if (this.state.currentRound % SYNC_INTERVAL_ROUND === 0) {
+    // Automatic background syncing
+    if (this.state.currentRound % this.syncIntervalRound === 0) {
       // Calculate global max height
       const globalTip = this.getLongestChainTip(this.state.globalBlocks);
       const globalMaxHeight = globalTip ? globalTip.height : 0;
@@ -280,12 +289,50 @@ export class ConsensusEngine {
   }
 
   /**
+   * Updates configuration values
+   */
+  updateConfig(networkLatencyChance: number, finalityHeight: number, syncIntervalRound: number): void {
+    this.networkLatencyChance = networkLatencyChance;
+    this.finalityHeight = finalityHeight;
+    this.syncIntervalRound = syncIntervalRound;
+  }
+
+  /**
+   * Resets the simulation to its initial state
+   */
+  reset(initialNodes: Node[]): void {
+    // Create Genesis block
+    const genesisBlock: Block = {
+      id: "genesis",
+      parentId: null,
+      round: 0,
+      height: 1,
+      proposer: "",
+      isFinalized: true
+    };
+
+    // Initialize each node's chain with Genesis block
+    const nodes = initialNodes.map((node) => ({
+      ...node,
+      chain: [genesisBlock]
+    }));
+
+    // Reset state
+    this.state = {
+      nodes,
+      globalBlocks: [genesisBlock],
+      currentRound: 0
+    };
+  }
+
+  /**
    * Prunes dead branches (orphaned blocks) that are old enough to be safely removed
    * Safety rules:
-   * - Only removes blocks that are below the finalized height (tip.height - 6)
+   * - Only removes blocks that are strictly below the finalized height (tip.height - finalityHeight - 1)
    * - Only removes blocks that are NOT part of the main chain
-   * - Keeps all blocks above the finalized height (even if orphaned)
+   * - Keeps all blocks at or above the finalized height (even if orphaned)
    * - Keeps all blocks in the main chain (permanent history)
+   * - Pruning stops one level before finalized blocks to preserve their children
    */
   pruneDeadBranches(): void {
     // Step A: Find the "Finality Height"
@@ -294,8 +341,15 @@ export class ConsensusEngine {
       return; // No blocks to prune
     }
 
-    const finalizedHeight = tip.height - FINALITY_HEIGHT;
-    if (finalizedHeight < 0) {
+    // Calculate the pruning cutoff: one level before the first finalized block
+    // If finalityHeight = 6, and tip is at height 10:
+    // - finalizedHeight = 10 - 6 = 4 (blocks at height 4 are finalized)
+    // - pruningHeight = 4 - 1 = 3 (only prune blocks at height <= 3)
+    // This ensures we keep blocks at height 4 (finalized) and their children at height 5+
+    const finalizedHeight = tip.height - this.finalityHeight;
+    const pruningHeight = finalizedHeight - 1;
+    
+    if (pruningHeight < 0) {
       return; // Chain is too short to prune
     }
 
@@ -312,10 +366,10 @@ export class ConsensusEngine {
 
     // Step 1: Initial Filter - Create potentialBlocks
     // Keep blocks if:
-    // 1. block.height > finalizedHeight (too new to decide, keep ALL blocks above yellow line)
+    // 1. block.height > pruningHeight (keep blocks at finalized height and above, including their children)
     // 2. OR mainChainIds.has(block.id) (part of permanent history)
     let potentialBlocks = this.state.globalBlocks.filter((block) => {
-      return block.height > finalizedHeight || mainChainIds.has(block.id);
+      return block.height > pruningHeight || mainChainIds.has(block.id);
     });
 
     // Step 2: Integrity Loop - Remove blocks whose parents don't exist
@@ -342,7 +396,7 @@ export class ConsensusEngine {
     this.state.nodes = this.state.nodes.map((node) => {
       // Initial filter for node's chain
       let nodeChain = node.chain.filter((block) => {
-        return block.height > finalizedHeight || mainChainIds.has(block.id);
+        return block.height > pruningHeight || mainChainIds.has(block.id);
       });
 
       // Integrity loop for node's chain

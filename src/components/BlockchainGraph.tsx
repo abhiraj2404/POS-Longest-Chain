@@ -1,5 +1,5 @@
 import { useMemo, useEffect } from "react";
-import ReactFlow, { type Node, type Edge, useNodesState, useEdgesState, Background, Controls, MiniMap } from "reactflow";
+import ReactFlow, { type Node, type Edge, useNodesState, useEdgesState, Background, Controls, MiniMap, type NodeMouseHandler } from "reactflow";
 import dagre from "dagre";
 import "reactflow/dist/style.css";
 import type { Block } from "../types";
@@ -8,6 +8,8 @@ import BlockNode from "./BlockNode";
 interface BlockchainGraphProps {
   blocks: Block[];
   currentRound?: number;
+  onBlockClick?: (blockId: string) => void;
+  finalityHeight?: number;
 }
 
 const nodeWidth = 150;
@@ -49,11 +51,11 @@ function findLongestChain(blocks: Block[]): { chainIds: Set<string>; maxHeight: 
  * Determines the color of a node based on its state
  * Uses chain height (depth) instead of round number for finality visualization
  */
-function getNodeColor(block: Block, longestChainIds: Set<string>, maxHeight: number): string {
-  // Gold if finalized (more than 6 blocks deep from tip) AND part of longest chain
+function getNodeColor(block: Block, longestChainIds: Set<string>, maxHeight: number, finalityHeight: number = 6): string {
+  // Gold if finalized (more than finalityHeight blocks deep from tip) AND part of longest chain
   // Orphaned blocks should never look finalized
-  // This ensures the last 6 blocks are always Green
-  if (maxHeight - block.height > 6 && longestChainIds.has(block.id)) {
+  // This ensures the last finalityHeight blocks are always Green
+  if (maxHeight - block.height > finalityHeight && longestChainIds.has(block.id)) {
     return "#FFD700"; // Gold
   }
 
@@ -69,7 +71,7 @@ function getNodeColor(block: Block, longestChainIds: Set<string>, maxHeight: num
 /**
  * Converts blocks to React Flow nodes and edges, then applies dagre layout
  */
-function getLayoutedElements(blocks: Block[]) {
+function getLayoutedElements(blocks: Block[], finalityHeight: number = 6) {
   if (blocks.length === 0) {
     return { nodes: [], edges: [] };
   }
@@ -78,7 +80,7 @@ function getLayoutedElements(blocks: Block[]) {
 
   // Create React Flow nodes
   const nodes: Node[] = blocks.map((block) => {
-    const color = getNodeColor(block, longestChainIds, maxHeight);
+    const color = getNodeColor(block, longestChainIds, maxHeight, finalityHeight);
     return {
       id: block.id,
       type: "blockNode",
@@ -138,19 +140,19 @@ function getLayoutedElements(blocks: Block[]) {
   return { nodes: layoutedNodes, edges };
 }
 
-export default function BlockchainGraph({ blocks, currentRound: _currentRound }: BlockchainGraphProps) {
+export default function BlockchainGraph({ blocks, currentRound: _currentRound, onBlockClick, finalityHeight = 6 }: BlockchainGraphProps) {
   // Compute layouted nodes and edges
-  const { nodes: initialNodes, edges: initialEdges } = useMemo(() => getLayoutedElements(blocks), [blocks]);
+  const { nodes: initialNodes, edges: initialEdges } = useMemo(() => getLayoutedElements(blocks, finalityHeight), [blocks, finalityHeight]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
 
   // Update nodes and edges when blocks change
   useEffect(() => {
-    const { nodes: newNodes, edges: newEdges } = getLayoutedElements(blocks);
+    const { nodes: newNodes, edges: newEdges } = getLayoutedElements(blocks, finalityHeight);
     setNodes(newNodes);
     setEdges(newEdges);
-  }, [blocks, setNodes, setEdges]);
+  }, [blocks, finalityHeight, setNodes, setEdges]);
 
   // Define node types
   const nodeTypes = useMemo(
@@ -160,6 +162,13 @@ export default function BlockchainGraph({ blocks, currentRound: _currentRound }:
     []
   );
 
+  // Handle node click
+  const handleNodeClick: NodeMouseHandler = (_event, node) => {
+    if (onBlockClick) {
+      onBlockClick(node.id);
+    }
+  };
+
   return (
     <div className="w-full h-full" style={{ width: "100%", height: "100%" }}>
       <ReactFlow
@@ -168,6 +177,7 @@ export default function BlockchainGraph({ blocks, currentRound: _currentRound }:
         nodeTypes={nodeTypes}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
+        onNodeClick={handleNodeClick}
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable={true}

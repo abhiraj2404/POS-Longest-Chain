@@ -2,28 +2,34 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { ConsensusEngine } from "./engine/ConsensusEngine";
 import NetworkView from "./components/NetworkView";
 import BlockchainGraph from "./components/BlockchainGraph";
+import BlockDetailsModal from "./components/BlockDetailsModal";
 import type { Block, Node } from "./types";
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
-import { Play, Pause } from "lucide-react";
-import { initialNodes, AUTO_PLAY_INTERVAL_MS } from "./config";
-
-interface LivenessDataPoint {
-  round: number;
-  height: number;
-}
+import { Play, Pause, RotateCcw } from "lucide-react";
+import { initialNodes } from "./config";
 
 function App() {
+  // Config state
+  const [finalityHeight, setFinalityHeight] = useState<number>(6);
+  const [networkLatencyChance, setNetworkLatencyChance] = useState<number>(0.5);
+  const [autoPlayIntervalMs, setAutoPlayIntervalMs] = useState<number>(3000);
+  const [syncIntervalRound, setSyncIntervalRound] = useState<number>(5);
+
   // Initialize the engine once (useMemo to prevent recreation)
-  const engine = useMemo(() => new ConsensusEngine(initialNodes), []);
+  const engine = useMemo(() => new ConsensusEngine(initialNodes, networkLatencyChance, finalityHeight, syncIntervalRound), []);
+
+  // Update engine config when values change
+  useEffect(() => {
+    engine.updateConfig(networkLatencyChance, finalityHeight, syncIntervalRound);
+  }, [engine, networkLatencyChance, finalityHeight, syncIntervalRound]);
 
   // State variables
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [nodes, setNodes] = useState<Node[]>(initialNodes);
   const [currentRound, setCurrentRound] = useState<number>(0);
   const [currentLeaderId, setCurrentLeaderId] = useState<string | null>(null);
-  const [livenessData, setLivenessData] = useState<LivenessDataPoint[]>([{ round: 0, height: 1 }]);
   const [isAutoPlaying, setIsAutoPlaying] = useState<boolean>(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedBlock, setSelectedBlock] = useState<Block | null>(null);
 
   // Auto-play interval ref
   const autoPlayIntervalRef = useRef<number | null>(null);
@@ -46,12 +52,6 @@ function App() {
     setNodes(state.nodes);
     setCurrentRound(state.currentRound);
     setCurrentLeaderId(leaderId);
-
-    // Update liveness data (height = longest chain length)
-    const longestChainTip = engine.getLongestChainTip(state.globalBlocks);
-    const height = longestChainTip ? longestChainTip.round + 1 : 1;
-
-    setLivenessData((prev) => [...prev, { round: state.currentRound, height }]);
   };
 
   // Auto-play functionality
@@ -59,7 +59,7 @@ function App() {
     if (isAutoPlaying) {
       autoPlayIntervalRef.current = window.setInterval(() => {
         handleAdvanceRound();
-      }, AUTO_PLAY_INTERVAL_MS);
+      }, autoPlayIntervalMs);
     } else {
       if (autoPlayIntervalRef.current !== null) {
         clearInterval(autoPlayIntervalRef.current);
@@ -73,21 +73,13 @@ function App() {
         clearInterval(autoPlayIntervalRef.current);
       }
     };
-  }, [isAutoPlaying]);
+  }, [isAutoPlaying, autoPlayIntervalMs]);
 
   // Helper to get longest chain height
   const getLongestChainHeight = (): number => {
     if (blocks.length === 0) return 0;
     const maxRound = Math.max(...blocks.map((b) => b.round));
     return maxRound + 1;
-  };
-
-  // Prune dead branches handler
-  const handlePruneDeadBranches = () => {
-    engine.pruneDeadBranches();
-    const state = engine.getState();
-    setBlocks(state.globalBlocks);
-    setNodes(state.nodes);
   };
 
   // Node click handler for perspective view
@@ -127,10 +119,38 @@ function App() {
     setBlocks(state.globalBlocks);
   };
 
+  // Reset simulation handler
+  const handleResetSimulation = () => {
+    // Stop auto-play if it's running
+    if (isAutoPlaying) {
+      setIsAutoPlaying(false);
+    }
+
+    // Reset the engine
+    engine.reset(initialNodes);
+    const state = engine.getState();
+
+    // Reset all state variables
+    setBlocks(state.globalBlocks);
+    setNodes(state.nodes);
+    setCurrentRound(state.currentRound);
+    setCurrentLeaderId(null);
+    setSelectedNodeId(null);
+    setSelectedBlock(null);
+  };
+
+  // Block click handler
+  const handleBlockClick = (blockId: string) => {
+    const block = blocksToDisplay.find((b) => b.id === blockId);
+    if (block) {
+      setSelectedBlock(block);
+    }
+  };
+
   return (
     <div className="w-screen h-screen bg-slate-950 text-white flex overflow-hidden">
       {/* Left Sidebar (20% width) */}
-      <div className="w-[20%] flex flex-col p-6 border-r border-slate-800">
+      <div className="w-[20%] flex flex-col p-6 border-r border-slate-800 overflow-y-auto">
         {/* Title */}
         <h1 className="text-3xl font-bold mb-8 text-blue-400">PoS Consensus</h1>
 
@@ -163,13 +183,14 @@ function App() {
           )}
         </button>
 
-        {/* Prune Dead Forks Button */}
+        {/* Reset Simulation Button */}
         <button
-          onClick={handlePruneDeadBranches}
+          onClick={handleResetSimulation}
           disabled={isAutoPlaying}
-          className="w-full py-4 px-6 bg-orange-600 hover:bg-orange-700 disabled:bg-orange-800 disabled:cursor-not-allowed text-white font-bold text-lg rounded-lg mb-6 transition-colors"
+          className="w-full py-4 px-6 bg-red-600 hover:bg-red-700 disabled:bg-red-800 disabled:cursor-not-allowed text-white font-bold text-lg rounded-lg mb-6 flex items-center justify-center gap-2 transition-colors"
         >
-          Prune Dead Forks
+          <RotateCcw size={20} />
+          Reset Simulation
         </button>
 
         {/* Stats */}
@@ -182,41 +203,79 @@ function App() {
           <div className="text-2xl font-bold">{blocks.length}</div>
         </div>
 
-        {/* Liveness Chart */}
-        <div className="flex-1 min-h-0">
-          <h2 className="text-lg font-semibold mb-4 text-gray-300">Chain Height Over Time</h2>
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={livenessData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-              <XAxis dataKey="round" stroke="#94a3b8" style={{ fontSize: "12px" }} />
-              <YAxis
-                stroke="#94a3b8"
-                style={{ fontSize: "12px" }}
-                label={{
-                  value: "Height",
-                  angle: -90,
-                  position: "insideLeft",
-                  style: { fill: "#94a3b8" }
-                }}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: "#1e293b",
-                  border: "1px solid #334155",
-                  borderRadius: "8px",
-                  color: "#fff"
-                }}
-              />
-              <Line
-                type="monotone"
-                dataKey="height"
-                stroke="#3b82f6"
-                strokeWidth={2}
-                dot={{ fill: "#3b82f6", r: 3 }}
-                activeDot={{ r: 5 }}
-              />
-            </LineChart>
-          </ResponsiveContainer>
+        {/* Configuration Controls */}
+        <div className="space-y-6">
+          <h2 className="text-lg font-semibold text-gray-300 mb-4">Configuration</h2>
+
+          {/* Finality Height */}
+          <div>
+            <label className="block text-sm font-semibold text-gray-400 mb-2">
+              Finality Height: {finalityHeight}
+            </label>
+            <input
+              type="range"
+              min="1"
+              max="20"
+              value={finalityHeight}
+              onChange={(e) => setFinalityHeight(Number(e.target.value))}
+              disabled={isAutoPlaying}
+              className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            />
+            <div className="text-xs text-gray-500 mt-1">Blocks deep from tip to be finalized</div>
+          </div>
+
+          {/* Network Latency Chance */}
+          <div>
+            <label className="block text-sm font-semibold text-gray-400 mb-2">
+              Network Latency Chance: {(networkLatencyChance * 100).toFixed(0)}%
+            </label>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={networkLatencyChance}
+              onChange={(e) => setNetworkLatencyChance(Number(e.target.value))}
+              disabled={isAutoPlaying}
+              className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            />
+            <div className="text-xs text-gray-500 mt-1">Probability of block propagation delay</div>
+          </div>
+
+          {/* Auto-Play Interval */}
+          <div>
+            <label className="block text-sm font-semibold text-gray-400 mb-2">
+              Auto-Play Interval: {autoPlayIntervalMs}ms
+            </label>
+            <input
+              type="range"
+              min="500"
+              max="10000"
+              step="100"
+              value={autoPlayIntervalMs}
+              onChange={(e) => setAutoPlayIntervalMs(Number(e.target.value))}
+              disabled={isAutoPlaying}
+              className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            />
+            <div className="text-xs text-gray-500 mt-1">Time between rounds in auto-play</div>
+          </div>
+
+          {/* Sync Interval Round */}
+          <div>
+            <label className="block text-sm font-semibold text-gray-400 mb-2">
+              Sync Interval Round: {syncIntervalRound}
+            </label>
+            <input
+              type="range"
+              min="1"
+              max="20"
+              value={syncIntervalRound}
+              onChange={(e) => setSyncIntervalRound(Number(e.target.value))}
+              disabled={isAutoPlaying}
+              className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            />
+            <div className="text-xs text-gray-500 mt-1">Rounds between automatic node syncing</div>
+          </div>
         </div>
       </div>
 
@@ -253,10 +312,24 @@ function App() {
             </div>
           </div>
           <div className="flex-1 overflow-hidden">
-            <BlockchainGraph blocks={blocksToDisplay} currentRound={currentRound} />
+            <BlockchainGraph
+              blocks={blocksToDisplay}
+              currentRound={currentRound}
+              onBlockClick={handleBlockClick}
+              finalityHeight={finalityHeight}
+            />
           </div>
         </div>
       </div>
+
+      {/* Block Details Modal */}
+      <BlockDetailsModal
+        block={selectedBlock}
+        blocks={blocksToDisplay}
+        isOpen={selectedBlock !== null}
+        onClose={() => setSelectedBlock(null)}
+        finalityHeight={finalityHeight}
+      />
     </div>
   );
 }
