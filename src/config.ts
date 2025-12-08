@@ -4,7 +4,7 @@ export const FINALITY_HEIGHT = 6;
 export const NETWORK_LATENCY_CHANCE = 0.5;
 
 export const initialNodes: Node[] = [
-  { id: "nodeA", stake: 120, color: "#ef4444", chain: [] },
+  { id: "nodeA", stake: 20, color: "#ef4444", chain: [] },
   { id: "nodeB", stake: 20, color: "#22c55e", chain: [] },
   { id: "nodeC", stake: 20, color: "#3b82f6", chain: [] },
   { id: "nodeD", stake: 20, color: "#f59e0b", chain: [] },

@@ -30,6 +30,7 @@ function App() {
   const [isAutoPlaying, setIsAutoPlaying] = useState<boolean>(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedBlock, setSelectedBlock] = useState<Block | null>(null);
+  const [stakeInputs, setStakeInputs] = useState<Record<string, string>>({});
 
   // Auto-play interval ref
   const autoPlayIntervalRef = useRef<number | null>(null);
@@ -40,7 +41,30 @@ function App() {
     setBlocks(state.globalBlocks);
     setNodes(state.nodes);
     setCurrentRound(state.currentRound);
+    // Initialize stake inputs with node values
+    const initialInputs: Record<string, string> = {};
+    state.nodes.forEach((node) => {
+      initialInputs[node.id] = node.stake.toString();
+    });
+    setStakeInputs(initialInputs);
   }, []);
+
+  // Update stake inputs when nodes change (from external sources like reset)
+  useEffect(() => {
+    setStakeInputs((prevInputs) => {
+      const updatedInputs: Record<string, string> = {};
+      nodes.forEach((node) => {
+        // Only update if the input doesn't exist or if the actual node stake changed
+        // This preserves user typing while allowing external updates (like reset)
+        if (!prevInputs[node.id] || Number(prevInputs[node.id]) !== node.stake) {
+          updatedInputs[node.id] = node.stake.toString();
+        } else {
+          updatedInputs[node.id] = prevInputs[node.id];
+        }
+      });
+      return updatedInputs;
+    });
+  }, [nodes]);
 
   // Advance round function
   const handleAdvanceRound = () => {
@@ -117,6 +141,13 @@ function App() {
     const state = engine.getState();
     setNodes(state.nodes);
     setBlocks(state.globalBlocks);
+  };
+
+  // Update node stake handler
+  const handleUpdateNodeStake = (nodeId: string, newStake: number) => {
+    engine.updateNodeStake(nodeId, newStake);
+    const state = engine.getState();
+    setNodes(state.nodes);
   };
 
   // Reset simulation handler
@@ -275,6 +306,86 @@ function App() {
               className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             />
             <div className="text-xs text-gray-500 mt-1">Rounds between automatic node syncing</div>
+          </div>
+        </div>
+
+        {/* Node Stake Configuration */}
+        <div className="space-y-4 mt-6">
+          <h2 className="text-lg font-semibold text-gray-300 mb-4">Node Stakes</h2>
+          {nodes.map((node) => {
+            const totalStake = nodes.reduce((sum, n) => sum + n.stake, 0);
+            const stakePercent = totalStake > 0 ? (node.stake / totalStake) * 100 : 0;
+            
+            return (
+              <div key={node.id} className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-semibold text-gray-400 flex items-center gap-2">
+                    <div
+                      className="w-4 h-4 rounded-full"
+                      style={{ backgroundColor: node.color }}
+                    />
+                    {node.id}
+                  </label>
+                  <div className="text-xs text-gray-500">
+                    {stakePercent.toFixed(1)}%
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={stakeInputs[node.id] ?? node.stake.toString()}
+                    onFocus={(e) => {
+                      // Select all text when focused, especially if value is "0"
+                      e.target.select();
+                    }}
+                    onChange={(e) => {
+                      let inputValue = e.target.value;
+                      
+                      // Fix the "020" issue: if value starts with "0" followed by digits, remove leading zero
+                      // But allow "0" by itself
+                      if (inputValue.length > 1 && inputValue.startsWith("0") && /^0\d+$/.test(inputValue)) {
+                        inputValue = inputValue.replace(/^0+/, "") || "0";
+                        // Update the input field value directly
+                        e.target.value = inputValue;
+                      }
+                      
+                      // Update local input state immediately for responsive typing
+                      setStakeInputs((prev) => ({
+                        ...prev,
+                        [node.id]: inputValue
+                      }));
+                      // Update actual stake if value is valid
+                      const numValue = Number(inputValue);
+                      if (inputValue === "" || (!isNaN(numValue) && numValue >= 0)) {
+                        if (inputValue === "") {
+                          // Allow empty input while typing
+                          return;
+                        }
+                        handleUpdateNodeStake(node.id, numValue);
+                      }
+                    }}
+                    onBlur={(e) => {
+                      // On blur, ensure the value is valid, default to 0 if empty or invalid
+                      const numValue = Number(e.target.value);
+                      const finalValue = isNaN(numValue) || numValue < 0 || e.target.value === "" ? 0 : numValue;
+                      setStakeInputs((prev) => ({
+                        ...prev,
+                        [node.id]: finalValue.toString()
+                      }));
+                      handleUpdateNodeStake(node.id, finalValue);
+                    }}
+                    disabled={isAutoPlaying}
+                    className="flex-1 px-3 py-2 bg-slate-800 border border-slate-700 rounded-md text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-xs text-gray-500">tokens</span>
+                </div>
+              </div>
+            );
+          })}
+          <div className="text-xs text-gray-500 mt-2">
+            Total: {nodes.reduce((sum, n) => sum + n.stake, 0)} tokens
           </div>
         </div>
       </div>

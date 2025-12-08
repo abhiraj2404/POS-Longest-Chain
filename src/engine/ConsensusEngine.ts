@@ -298,6 +298,25 @@ export class ConsensusEngine {
   }
 
   /**
+   * Updates the stake of a specific node
+   */
+  updateNodeStake(nodeId: string, newStake: number): void {
+    if (newStake < 0) {
+      return; // Prevent negative stakes
+    }
+
+    const nodeIndex = this.state.nodes.findIndex((node) => node.id === nodeId);
+    if (nodeIndex === -1) {
+      return;
+    }
+
+    this.state.nodes[nodeIndex] = {
+      ...this.state.nodes[nodeIndex],
+      stake: newStake
+    };
+  }
+
+  /**
    * Resets the simulation to its initial state
    */
   reset(initialNodes: Node[]): void {
